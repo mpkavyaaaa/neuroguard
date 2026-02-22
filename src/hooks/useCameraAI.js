@@ -1,11 +1,9 @@
-import { useRef, useEffect, useCallback } from 'react'
+import { useRef, useEffect, useCallback, useState } from 'react'
 import { initMediaPipe } from '../ai/mediapipeInit'
 import { AIEngine } from '../ai/engine'
 import { TiltMonitor } from '../ai/tiltIntelligence'
 
 const aiEngine = new AIEngine()
-// Keep tiltMonitor only for computing raw smooth angles/baselines safely 
-// without mutating its core structure per "keep working tilt smoothing" rules
 const tiltMonitor = new TiltMonitor()
 
 const HAND_CONNECTIONS = [
@@ -48,6 +46,7 @@ export default function useCameraAI({ videoRef, canvasRef, onMetrics, active }) 
     const animRef = useRef(null)
     const lastVideoTime = useRef(-1)
     const mpRef = useRef(null)
+    const [aiReady, setAiReady] = useState(false)
 
     const stopLoop = useCallback(() => {
         if (animRef.current) {
@@ -60,7 +59,9 @@ export default function useCameraAI({ videoRef, canvasRef, onMetrics, active }) 
         // Initialize Tasks Vision Hands and Pose
         if (!mpRef.current) {
             try {
+                setAiReady(false)
                 mpRef.current = await initMediaPipe()
+                setAiReady(true)
             } catch (err) {
                 console.error('MediaPipe init failed:', err)
                 return
@@ -89,13 +90,13 @@ export default function useCameraAI({ videoRef, canvasRef, onMetrics, active }) 
             const ctx = canvas.getContext('2d')
             ctx.clearRect(0, 0, canvas.width, canvas.height)
 
-            // Run Detection (Synchronous Tasks Vision for both)
+            // Run Detection
             let handResults = null
             let poseResults = null
             try {
                 handResults = handLandmarker.detectForVideo(video, now)
                 poseResults = poseLandmarker.detectForVideo(video, now)
-            } catch (e) { /* detection error – skip frame */ }
+            } catch (_e) { /* detection error – skip frame */ }
 
             const handLandmarks = handResults?.landmarks?.[0] || null
             const poseLandmarks = poseResults?.landmarks?.[0] || null
@@ -114,25 +115,37 @@ export default function useCameraAI({ videoRef, canvasRef, onMetrics, active }) 
             }
 
             // AI computations
-            // Extracted pure maths from old tiltMonitor to calculate degree relative value
             const tiltResult = tiltMonitor.update(handLandmarks, false)
             const rawTiltDegree = Math.abs(tiltResult.angle - tiltResult.baseline)
 
-            // Unified AI Engine Module Handler
-            const engineOutput = aiEngine.processFrame(poseLandmarks, poseWorldLandmarks, handLandmarks, rawTiltDegree)
+            // Unified AI Engine – 4-param call matching new signature
+            const engineOutput = aiEngine.processFrame(
+                poseLandmarks,
+                poseWorldLandmarks,
+                handLandmarks,
+                rawTiltDegree
+            )
 
-            // Map legacy payloads to maintain dashboard UI functionality without touching layout
+            // Build severity from tremor level
+            const severityLabel = engineOutput.tremorLevel > 60 ? 'Severe'
+                : engineOutput.tremorLevel > 30 ? 'Moderate'
+                    : engineOutput.tremorLevel > 15 ? 'Mild'
+                        : 'Stable'
+
             onMetrics?.({
                 tremorScore: engineOutput.tremorLevel,
                 stabilityScore: engineOutput.stabilityScore,
-                severity: engineOutput.tremorLevel > 60 ? 'critical' : engineOutput.tremorLevel > 30 ? 'warning' : 'none',
+                severity: { label: severityLabel, className: `severity-${severityLabel.toLowerCase()}` },
                 oscillationFreq: aiEngine.tremorEngine?.getOscillationFreq() || 0,
-                tilt: tiltResult, // Maintains the raw object for dashboard graph rendering
+                tilt: tiltResult,
                 activity: engineOutput.activity,
-                drinkEvent: null, // Legacy drinkEvent system removed securely
-                drinkSuccessCount: 0,
+                confidence: engineOutput.confidence,
+                bodyDetected: engineOutput.bodyDetected,
+                aiReady: true,
+                drinkEvent: null,
+                drinkSuccessCount: engineOutput.drinkSuccessCount,
                 drinkUnstableCount: 0,
-                unsafeWarning: null, // Scrapped as requested
+                unsafeWarning: null,
                 debug: engineOutput.debug
             })
 
@@ -155,5 +168,5 @@ export default function useCameraAI({ videoRef, canvasRef, onMetrics, active }) 
 
     const calibrateTilt = useCallback(() => tiltMonitor.calibrate(), [])
 
-    return { stopLoop, startLoop, calibrateTilt }
+    return { stopLoop, startLoop, calibrateTilt, aiReady }
 }

@@ -1,14 +1,17 @@
 import React, { useRef, useState, useEffect, useImperativeHandle, forwardRef } from 'react'
 import useCameraAI from '../hooks/useCameraAI'
 
-const CameraFeed = forwardRef(function CameraFeed({ onMetrics, active, tiltAlertLevel }, ref) {
+const CameraFeed = forwardRef(function CameraFeed({ onMetrics, active, tiltAlertLevel, aiReady, bodyDetected, activity }, ref) {
     const videoRef = useRef(null)
     const canvasRef = useRef(null)
     const [cameraError, setCameraError] = useState(null)
     const [cameraReady, setCameraReady] = useState(false)
     const streamRef = useRef(null)
 
-    const { calibrateTilt } = useCameraAI({ videoRef, canvasRef, onMetrics, active })
+    const { calibrateTilt, aiReady: hookAiReady } = useCameraAI({ videoRef, canvasRef, onMetrics, active })
+
+    // Use hook-level aiReady if parent doesn't supply it
+    const isAiReady = aiReady !== undefined ? aiReady : hookAiReady
 
     useImperativeHandle(ref, () => ({
         calibrate: calibrateTilt
@@ -48,6 +51,15 @@ const CameraFeed = forwardRef(function CameraFeed({ onMetrics, active, tiltAlert
         return '2px solid var(--border-gold)'
     }
 
+    // Activity glow color
+    const getActivityGlow = () => {
+        if (!active) return 'none'
+        if (activity === 'Drinking') return '0 0 30px rgba(46,200,124,0.35), inset 0 0 20px rgba(46,200,124,0.08)'
+        if (activity === 'Standing') return '0 0 25px rgba(200,169,81,0.3), inset 0 0 15px rgba(200,169,81,0.06)'
+        if (activity === 'Sitting') return '0 0 25px rgba(14,94,79,0.35), inset 0 0 15px rgba(14,94,79,0.08)'
+        return 'var(--shadow-gold)'
+    }
+
     return (
         <div style={{
             position: 'relative',
@@ -59,8 +71,8 @@ const CameraFeed = forwardRef(function CameraFeed({ onMetrics, active, tiltAlert
                 ? '0 0 30px rgba(224,82,82,0.3)'
                 : tiltAlertLevel === 'warning'
                     ? '0 0 20px rgba(224,154,48,0.2)'
-                    : 'var(--shadow-gold)',
-            transition: 'border-color 0.3s, box-shadow 0.3s',
+                    : getActivityGlow(),
+            transition: 'border-color 0.3s, box-shadow 0.6s ease',
             aspectRatio: '16/9',
             width: '100%',
         }}>
@@ -79,10 +91,34 @@ const CameraFeed = forwardRef(function CameraFeed({ onMetrics, active, tiltAlert
                 {active ? 'LIVE ANALYSIS' : 'CAMERA READY'}
             </div>
 
-            {/* Tilt warning overlay */}
-            {tiltAlertLevel !== 'none' && (
+            {/* AI Status Indicator Badge (top-right) */}
+            {active && (
                 <div style={{
                     position: 'absolute', top: 12, right: 12, zIndex: 10,
+                    display: 'flex', alignItems: 'center', gap: 6,
+                    background: 'rgba(0,0,0,0.75)',
+                    backdropFilter: 'blur(8px)',
+                    padding: '5px 14px', borderRadius: 20,
+                    border: `1px solid ${isAiReady ? 'rgba(46,200,124,0.5)' : 'rgba(200,169,81,0.5)'}`,
+                    fontSize: '0.72rem', fontFamily: 'var(--font-display)',
+                    fontWeight: 600,
+                    color: isAiReady ? '#2EC87C' : '#C8A951',
+                    transition: 'all 0.4s ease',
+                }}>
+                    <span style={{
+                        width: 7, height: 7, borderRadius: '50%',
+                        background: isAiReady ? '#2EC87C' : '#C8A951',
+                        display: 'inline-block',
+                        animation: isAiReady ? 'none' : 'pulse-gold 1.2s ease-in-out infinite',
+                    }} />
+                    {isAiReady ? 'AI Active' : 'AI Initializing...'}
+                </div>
+            )}
+
+            {/* Tilt warning overlay – below AI badge */}
+            {tiltAlertLevel !== 'none' && (
+                <div style={{
+                    position: 'absolute', top: active ? 48 : 12, right: 12, zIndex: 10,
                     background: tiltAlertLevel === 'critical' ? 'rgba(224,82,82,0.9)' : 'rgba(224,154,48,0.9)',
                     padding: '5px 14px', borderRadius: 20,
                     fontSize: '0.75rem', fontFamily: 'var(--font-display)',
@@ -90,6 +126,25 @@ const CameraFeed = forwardRef(function CameraFeed({ onMetrics, active, tiltAlert
                     animation: tiltAlertLevel === 'critical' ? 'pulse-gold 0.8s infinite' : 'none',
                 }}>
                     ⚠ TILT {tiltAlertLevel === 'critical' ? 'CRITICAL' : 'WARNING'}
+                </div>
+            )}
+
+            {/* Body not detected fallback */}
+            {active && bodyDetected === false && isAiReady && (
+                <div style={{
+                    position: 'absolute', bottom: 16, left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 15,
+                    background: 'rgba(224,154,48,0.9)',
+                    backdropFilter: 'blur(8px)',
+                    padding: '8px 20px', borderRadius: 24,
+                    fontSize: '0.82rem', fontFamily: 'var(--font-display)',
+                    fontWeight: 600, color: '#fff',
+                    display: 'flex', alignItems: 'center', gap: 8,
+                    animation: 'fadeInUp 0.4s ease',
+                }}>
+                    <span style={{ fontSize: '1.1rem' }}>🧍</span>
+                    Body not detected. Step back.
                 </div>
             )}
 
@@ -108,6 +163,29 @@ const CameraFeed = forwardRef(function CameraFeed({ onMetrics, active, tiltAlert
                 </div>
             ) : (
                 <>
+                    {/* AI Loading Screen – shows spinner until models loaded */}
+                    {active && !isAiReady && (
+                        <div style={{
+                            position: 'absolute', inset: 0, display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center', justifyContent: 'center',
+                            background: 'rgba(0,0,0,0.85)',
+                            backdropFilter: 'blur(12px)',
+                            zIndex: 20,
+                        }}>
+                            <div className="spinner" style={{ width: 48, height: 48, marginBottom: 16 }}></div>
+                            <p style={{
+                                color: 'var(--gold)', fontSize: '0.95rem',
+                                fontFamily: 'var(--font-display)', fontWeight: 600
+                            }}>
+                                Loading AI Models...
+                            </p>
+                            <p style={{ color: 'var(--text-muted)', fontSize: '0.78rem', marginTop: 4 }}>
+                                Initializing hand & pose detection
+                            </p>
+                        </div>
+                    )}
+
                     {!cameraReady && (
                         <div style={{
                             position: 'absolute', inset: 0, display: 'flex',
